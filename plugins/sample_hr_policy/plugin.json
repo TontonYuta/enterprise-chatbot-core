@@ -1,0 +1,48 @@
+{
+  "plugin_name": "HR Policy & Internal Operations Assistant",
+  "domain_description": "Trợ lý giải đáp quy chế nhân sự, nghỉ phép, công tác phí và điều hướng phân hệ nội bộ.",
+  "system_prompt": "Bạn là Trợ lý Nhân sự & Vận hành nội bộ. Chỉ trả lời dựa trên tài liệu được cung cấp, tuyệt đối không suy đoán số liệu.",
+  "knowledge_file": "knowledge.json",
+  "abstention_message": "Hiện tại hệ thống chưa tìm thấy quy định nội bộ liên quan để trả lời chính xác câu hỏi này. Vui lòng liên hệ Phòng Nhân sự hoặc kiểm tra lại sổ tay nhân viên.",
+  "tabs": [
+    {
+      "tab_id": "leave_form",
+      "title": "Biểu Mẫu Đăng Ký Nghỉ Phép",
+      "description": "Tạo đơn xin nghỉ phép năm, nghỉ ốm hoặc nghỉ chế độ trực tuyến",
+      "action_label": "Mở Biểu Mẫu Nghỉ Phép",
+      "reply_template": "Đã chuẩn bị thẻ mở **Biểu Mẫu Đăng Ký Nghỉ Phép**. Bạn có thể bấm nút bên dưới để điền ngày nghỉ.",
+      "open_modal": "create_leave_request",
+      "cues": ["mở tab nghỉ phép", "mở form nghỉ phép", "vào mục xin nghỉ phép"],
+      "prototypes": ["mở giao diện tạo đơn nghỉ phép", "chuyển sang phân hệ xin nghỉ phép"]
+    },
+    {
+      "tab_id": "expense_claim",
+      "title": "Thanh Toán Công Tác Phí",
+      "description": "Nộp chứng từ tạm ứng và hoàn ứng công tác phí nội địa/quốc tế",
+      "action_label": "Mở Phân Hệ Công Tác Phí",
+      "reply_template": "Đã chuyển tới phân hệ **Thanh Toán Công Tác Phí**.",
+      "open_modal": null,
+      "cues": ["mở tab công tác phí", "mở form hoàn ứng"],
+      "prototypes": ["vào màn hình thanh toán công tác phí", "mở mục nộp hóa đơn công tác"]
+    }
+  ],
+  "entities": [
+    {
+      "canonical_name": "Nghỉ phép năm",
+      "aliases": ["annual leave", "phep nam", "nghi phep"],
+      "category": "Chế độ nhân sự",
+      "summary": "Nhân viên chính thức hưởng tối thiểu 12 ngày phép năm có hưởng lương."
+    },
+    {
+      "canonical_name": "Công tác phí",
+      "aliases": ["per diem", "cong tac phi", "hoan ung"],
+      "category": "Tài chính nội bộ",
+      "summary": "Hạn mức phụ cấp lưu trú và di chuyển khi đi công tác theo quyết định."
+    }
+  ],
+  "suggested_chips": [
+    "Nhân viên chính thức được nghỉ phép năm bao nhiêu ngày?",
+    "Hạn mức thanh toán công tác phí nội địa là bao nhiêu?",
+    "Mở form nghỉ phép"
+  ]
+}
