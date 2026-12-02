@@ -1,6 +1,8 @@
+import base64
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.key_pool import GeminiKeyPool
 from app.core.orchestrator import ChatbotOrchestrator
 from app.core.rag_engine import HybridRagEngine
 from app.core.schemas import ChatRequest
@@ -54,11 +56,43 @@ async def test_semantic_navigation_plugin_tab(isolated_orchestrator):
 
 
 @pytest.mark.asyncio
+async def test_plugin_tool_execution(isolated_orchestrator):
+    req = ChatRequest(query="Kiểm tra số ngày phép còn lại của mã NV001")
+    res = await isolated_orchestrator.handle_chat(req)
+    assert res.intent == "TOOL_AND_RAG"
+    assert "check_leave_balance" in res.tools_used
+    assert "8 ngày" in res.reply_text
+
+
+@pytest.mark.asyncio
+async def test_vision_ocr_attachment(isolated_orchestrator):
+    sample_b64 = base64.b64encode(b"fake-png-bytes").decode("ascii")
+    req = ChatRequest(query="Đọc hóa đơn này", image_base64=sample_b64, image_mime_type="image/png")
+    res = await isolated_orchestrator.handle_chat(req)
+    assert res.intent == "VISION_OCR"
+    assert res.source_status == "image_analyzed"
+
+
+def test_gemini_key_pool_rotation():
+    pool = GeminiKeyPool(raw_keys="key_b,key_c", primary_key="key_a")
+    assert pool.size() == 3
+    assert pool.get_key() == "key_a"
+    assert pool.rotate_on_error() == "key_b"
+    assert pool.rotate_on_error() == "key_c"
+    assert pool.rotate_on_error() == "key_a"
+
+
+@pytest.mark.asyncio
 async def test_fastapi_endpoints_and_sse_stream():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         h = await client.get("/health")
         assert h.status_code == 200
         assert h.json()["status"] == "healthy"
+
+        cfg = await client.get("/api/v1/config")
+        assert cfg.status_code == 200
+        assert cfg.json()["branding"]["app_title"]
+        assert "check_leave_balance" in cfg.json()["tools"]
 
         chat_res = await client.post(
             "/api/v1/chat",

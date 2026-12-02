@@ -1,17 +1,21 @@
 import json
 from pathlib import Path
-from typing import AsyncGenerator, List, Optional
+from typing import AsyncGenerator, Dict, List, Optional
 
 from app.core.config import settings
 from app.core.crag_matcher import find_crag_entity_candidates
 from app.core.evidence_validator import validate_evidence_grounding
+from app.core.key_pool import key_pool
+from app.core.pdf_ingestor import extract_pdf_chunks
 from app.core.rag_engine import HybridRagEngine
 from app.core.schemas import ChatRequest, ChatResponse, DomainPluginConfig, KnowledgeItemInput, RagChunk
 from app.core.semantic_router import route_semantic_tab
+from app.core.tool_registry import ToolRegistry
+from app.core.vision_ocr import analyze_uploaded_image
 
 
 class ChatbotOrchestrator:
-    """Domain-agnostic orchestrator driven by DomainPluginConfig + HybridRagEngine."""
+    """Domain-agnostic orchestrator driven by DomainPluginConfig + HybridRagEngine + ToolRegistry."""
 
     def __init__(
         self,
@@ -21,69 +25,132 @@ class ChatbotOrchestrator:
         self.plugin_path = Path(plugin_path or settings.PLUGIN_CONFIG_PATH)
         self.plugin = self._load_plugin(self.plugin_path)
         self.rag = rag_engine or HybridRagEngine()
-        self._bootstrap_plugin_knowledge()
+        self.tools = ToolRegistry()
+        self.docs_dir = self.plugin_path.parent / self.plugin.docs_dir
+        self._bootstrap_plugin()
 
     def _load_plugin(self, path: Path) -> DomainPluginConfig:
         raw = json.loads(path.read_text(encoding="utf-8"))
         return DomainPluginConfig(**raw)
 
-    def _bootstrap_plugin_knowledge(self) -> None:
+    def _bootstrap_plugin(self) -> None:
+        items: List[KnowledgeItemInput] = []
         kb_file = self.plugin_path.parent / self.plugin.knowledge_file
-        if not kb_file.exists():
-            return
-        raw_items = json.loads(kb_file.read_text(encoding="utf-8"))
-        items = [KnowledgeItemInput(**item) for item in raw_items]
+        if kb_file.exists():
+            raw_items = json.loads(kb_file.read_text(encoding="utf-8"))
+            items.extend(KnowledgeItemInput(**item) for item in raw_items)
+
+        items.extend(extract_pdf_chunks(self.docs_dir))
         if items:
             self.rag.ingest_items(items)
 
-    def _synthesize_grounded_reply(self, query: str, chunks: List[RagChunk]) -> str:
-        if settings.GEMINI_API_KEY:
-            try:
-                from google import genai
+        tools_file = self.plugin_path.parent / self.plugin.tools_module
+        self.tools.load_from_plugin(tools_file)
 
-                client = genai.Client(api_key=settings.GEMINI_API_KEY)
-                context_block = "\n\n".join(
-                    f"[{c.source_doc}" + (f" · tr.{c.page}" if c.page else "") + f"]\n{c.content}"
-                    for c in chunks
-                )
-                prompt = (
-                    f"{self.plugin.system_prompt}\n\n"
-                    f"NGUON TAI LIEU NOI BO:\n{context_block}\n\n"
-                    f"CAU HOI: {query}\n\n"
-                    "Chi tra loi dua tren nguon tai lieu tren, kem trich dan [Ten tai lieu · tr.X]."
-                )
-                resp = client.models.generate_content(model=settings.GEMINI_MODEL, contents=prompt)
-                if resp and resp.text:
-                    return resp.text.strip()
-            except Exception:
-                pass
+    def get_public_config(self) -> Dict[str, object]:
+        pdf_files = sorted(p.name for p in self.docs_dir.glob("*.pdf")) if self.docs_dir.exists() else []
+        return {
+            "plugin_name": self.plugin.plugin_name,
+            "domain_description": self.plugin.domain_description,
+            "branding": self.plugin.branding.model_dump(),
+            "suggested_chips": self.plugin.suggested_chips,
+            "tabs": [t.model_dump() for t in self.plugin.tabs],
+            "pdf_docs": pdf_files,
+            "tools": [t.name for t in self.tools.list_tools()],
+        }
 
-        # Deterministic extractive synthesis fallback (offline / no API key)
-        bullets = []
-        for ch in chunks:
-            cite = f"{ch.source_doc} · tr.{ch.page}" if ch.page else ch.source_doc
-            bullets.append(f"- {ch.content} *([{cite}])*" )
-        return "Dựa trên tài liệu nội bộ đã xác thực:\n\n" + "\n".join(bullets)
+    def _synthesize_grounded_reply(
+        self,
+        query: str,
+        chunks: List[RagChunk],
+        tool_results: Optional[List[Dict[str, object]]] = None,
+    ) -> str:
+        if key_pool.has_keys:
+            from google import genai
+
+            context_parts: List[str] = []
+            for c in chunks:
+                label = f"{c.source_doc} · tr.{c.page}" if c.page else c.source_doc
+                context_parts.append(f"[{label}]\n{c.content}")
+            for tr in (tool_results or []):
+                context_parts.append(f"[Tool: {tr['tool']}]\n{json.dumps(tr.get('output', tr.get('error')), ensure_ascii=False)}")
+
+            context_block = "\n\n".join(context_parts)
+            prompt = (
+                f"{self.plugin.system_prompt}\n\n"
+                f"NGUON DU LIEU NOI BO:\n{context_block}\n\n"
+                f"CAU HOI: {query}\n\n"
+                "Chi tra loi dua tren nguon du lieu tren, kem trich dan [Ten tai lieu · tr.X]."
+            )
+            attempts = max(1, key_pool.size())
+            for _ in range(attempts):
+                api_key = key_pool.get_key()
+                try:
+                    client = genai.Client(api_key=api_key)
+                    resp = client.models.generate_content(model=settings.GEMINI_MODEL, contents=prompt)
+                    if resp and resp.text:
+                        return resp.text.strip()
+                except Exception:
+                    key_pool.rotate_on_error()
+
+        sections: List[str] = []
+        if tool_results:
+            for tr in tool_results:
+                out = tr.get("output")
+                if isinstance(out, dict) and out.get("summary"):
+                    sections.append(f"**[{tr['tool']}]** {out['summary']}")
+                else:
+                    sections.append(f"**[{tr['tool']}]** `{json.dumps(out, ensure_ascii=False)}`")
+        if chunks:
+            bullets = []
+            for ch in chunks:
+                cite = f"{ch.source_doc} · tr.{ch.page}" if ch.page else ch.source_doc
+                bullets.append(f"- {ch.content} *([{cite}])*" )
+            sections.append("Dựa trên tài liệu nội bộ đã xác thực:\n\n" + "\n".join(bullets))
+        return "\n\n".join(sections)
 
     async def handle_chat(self, req: ChatRequest) -> ChatResponse:
+        # 0. Vision OCR when image is attached
+        if req.image_base64:
+            vision_reply = analyze_uploaded_image(
+                query=req.query,
+                image_base64=req.image_base64,
+                mime_type=req.image_mime_type,
+                system_prompt=self.plugin.system_prompt,
+            )
+            return ChatResponse(
+                intent="VISION_OCR",
+                reply_text=vision_reply,
+                answer_type="vision_analysis",
+                source_status="image_analyzed",
+                confidence=0.95,
+                session_id=req.session_id,
+                suggested_chips=self.plugin.suggested_chips[:3],
+            )
+
         # 1. Semantic Tab / Form Navigation
         nav_res = route_semantic_tab(req.query, self.plugin.tabs, session_id=req.session_id)
         if nav_res is not None:
             return nav_res
 
-        # 2. Hybrid RAG Retrieval + Evidence Validation
+        # 2. Plugin Tool Calling + Hybrid RAG Retrieval
+        tool_results = self.tools.match_and_execute(req.query)
+        tools_used = [str(tr["tool"]) for tr in tool_results if "output" in tr]
         chunks = self.rag.search(req.query, top_k=4)
         grounded, reason = validate_evidence_grounding(req.query, chunks)
-        if grounded:
-            reply = self._synthesize_grounded_reply(req.query, chunks)
+
+        if grounded or tools_used:
+            valid_chunks = chunks if grounded else []
+            reply = self._synthesize_grounded_reply(req.query, valid_chunks, tool_results=tool_results)
             return ChatResponse(
-                intent="KNOWLEDGE_QA",
+                intent="TOOL_AND_RAG" if tools_used else "KNOWLEDGE_QA",
                 reply_text=reply,
                 answer_type="rag_answer",
                 source_status="grounded",
-                confidence=min(1.0, max(0.5, chunks[0].score + 0.35)),
+                confidence=0.95 if tools_used else min(1.0, max(0.5, valid_chunks[0].score + 0.35)),
                 session_id=req.session_id,
-                sources=chunks,
+                sources=valid_chunks,
+                tools_used=tools_used,
                 suggested_chips=self.plugin.suggested_chips[:3],
             )
 
@@ -120,6 +187,6 @@ class ChatbotOrchestrator:
         )
 
     async def stream_chat(self, req: ChatRequest) -> AsyncGenerator[str, None]:
-        yield f"data: {json.dumps({'type': 'status', 'step': 'Đang kiểm chứng tài liệu nội bộ...'}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type': 'status', 'step': 'Đang kiểm chứng tài liệu & công cụ nội bộ...'}, ensure_ascii=False)}\n\n"
         result = await self.handle_chat(req)
         yield f"data: {json.dumps({'type': 'done', 'payload': result.model_dump()}, ensure_ascii=False)}\n\n"

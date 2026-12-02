@@ -39,6 +39,15 @@ pytest -q
 
 # Khởi chạy API server
 uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+# Khởi chạy Frontend UI Shell (terminal khác)
+cd frontend && npm install && npm run dev
+```
+
+Hoặc chạy trọn bộ Backend + Frontend bằng Docker:
+```bash
+cp .env.example .env
+docker compose up -d --build
 ```
 
 ## Nhân bản sang dự án mới

@@ -3,6 +3,14 @@
   "domain_description": "Trợ lý giải đáp quy chế nhân sự, nghỉ phép, công tác phí và điều hướng phân hệ nội bộ.",
   "system_prompt": "Bạn là Trợ lý Nhân sự & Vận hành nội bộ. Chỉ trả lời dựa trên tài liệu được cung cấp, tuyệt đối không suy đoán số liệu.",
   "knowledge_file": "knowledge.json",
+  "docs_dir": "docs",
+  "tools_module": "tools.py",
+  "branding": {
+    "app_title": "Trợ lý Nội bộ Doanh nghiệp",
+    "subtitle": "HR Policy, Tài chính & Điều hướng phân hệ",
+    "primary_color": "#0d9488",
+    "welcome_title": "Xin chào! Tôi có thể hỗ trợ quy chế hoặc nghiệp vụ gì?"
+  },
   "abstention_message": "Hiện tại hệ thống chưa tìm thấy quy định nội bộ liên quan để trả lời chính xác câu hỏi này. Vui lòng liên hệ Phòng Nhân sự hoặc kiểm tra lại sổ tay nhân viên.",
   "tabs": [
     {
@@ -42,7 +50,7 @@
   ],
   "suggested_chips": [
     "Nhân viên chính thức được nghỉ phép năm bao nhiêu ngày?",
-    "Hạn mức thanh toán công tác phí nội địa là bao nhiêu?",
+    "Kiểm tra số ngày phép còn lại của mã NV001",
     "Mở form nghỉ phép"
   ]
 }

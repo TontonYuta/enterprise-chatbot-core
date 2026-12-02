@@ -1,12 +1,21 @@
+from pathlib import Path
 from typing import List
-from fastapi import FastAPI
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
 
 from app.core.config import settings
 from app.core.orchestrator import ChatbotOrchestrator
 from app.core.schemas import ChatRequest, ChatResponse, KnowledgeItemInput
 
 app = FastAPI(title=settings.APP_NAME, version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 orchestrator = ChatbotOrchestrator()
 
 
@@ -17,6 +26,20 @@ async def health():
         "app": settings.APP_NAME,
         "plugin": orchestrator.plugin.plugin_name,
     }
+
+
+@app.get("/api/v1/config")
+async def get_plugin_config():
+    return orchestrator.get_public_config()
+
+
+@app.get("/api/v1/pdf/{filename}")
+async def serve_plugin_pdf(filename: str):
+    safe_name = Path(filename).name
+    target = orchestrator.docs_dir / safe_name
+    if not target.exists() or target.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=404, detail="PDF not found")
+    return FileResponse(str(target), media_type="application/pdf")
 
 
 @app.post("/api/v1/chat", response_model=ChatResponse)

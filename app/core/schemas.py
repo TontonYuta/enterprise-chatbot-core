@@ -27,6 +27,8 @@ class ChatRequest(BaseModel):
     user_name: str = "User"
     user_role: str = "staff"
     history: str = ""
+    image_base64: Optional[str] = None
+    image_mime_type: str = "image/png"
 
 
 class ChatResponse(BaseModel):
@@ -38,6 +40,7 @@ class ChatResponse(BaseModel):
     session_id: str = "default"
     sources: List[RagChunk] = Field(default_factory=list)
     card: Optional[ActionCard] = None
+    tools_used: List[str] = Field(default_factory=list)
     suggested_chips: List[str] = Field(default_factory=list)
 
 
@@ -67,11 +70,21 @@ class EntityEntry(BaseModel):
     summary: str = ""
 
 
+class BrandingConfig(BaseModel):
+    app_title: str = "Enterprise AI Assistant"
+    subtitle: str = "Trợ lý tri thức & nghiệp vụ nội bộ"
+    primary_color: str = "#0d9488"
+    welcome_title: str = "Xin chào! Tôi có thể hỗ trợ gì cho bạn?"
+
+
 class DomainPluginConfig(BaseModel):
     plugin_name: str
     domain_description: str
     system_prompt: str
     knowledge_file: str = "knowledge.json"
+    docs_dir: str = "docs"
+    tools_module: str = "tools.py"
+    branding: BrandingConfig = Field(default_factory=BrandingConfig)
     abstention_message: str = (
         "Hiện tại hệ thống chưa tìm thấy tài liệu nội bộ đủ độ tin cậy để trả lời câu hỏi này. "
         "Vui lòng bổ sung thêm ngữ cảnh hoặc kiểm tra lại tài liệu gốc."
