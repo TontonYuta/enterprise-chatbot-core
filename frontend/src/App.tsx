@@ -1,10 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  BarChart3,
   Bot,
   FileText,
+  Globe,
   ImagePlus,
   Mic,
   MicOff,
+  Radio,
   Send,
   Sparkles,
   Wrench,
@@ -15,6 +18,7 @@ import type {
   ChatResponsePayload,
   PluginConfigResponse,
   RagChunk,
+  TelemetrySummary,
 } from './types';
 
 function readFileAsBase64(file: File): Promise<{ b64: string; mime: string; dataUrl: string }> {
@@ -43,12 +47,17 @@ export default function App() {
     dataUrl: string;
   } | null>(null);
   const [isListening, setIsListening] = useState(false);
+  const [useWebSearch, setUseWebSearch] = useState(false);
+  const [liveActive, setLiveActive] = useState(false);
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
+  const [telemetry, setTelemetry] = useState<TelemetrySummary | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<any>(null);
   const autoSendTimerRef = useRef<number | null>(null);
+  const liveWsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     fetch('/api/v1/config')
@@ -65,6 +74,50 @@ export default function App() {
   useLayoutEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [messages.length, statusText]);
+
+  const openTelemetry = async () => {
+    setTelemetryOpen(true);
+    try {
+      const res = await fetch('/api/v1/telemetry');
+      if (res.ok) setTelemetry(await res.json());
+    } catch {
+      // keep existing state
+    }
+  };
+
+  const toggleLiveVoice = async () => {
+    if (liveActive && liveWsRef.current) {
+      liveWsRef.current.close();
+      liveWsRef.current = null;
+      setLiveActive(false);
+      return;
+    }
+    try {
+      const cfgRes = await fetch('/api/v1/live/config');
+      const cfg = await cfgRes.json();
+      if (!cfg.enabled) {
+        setToastMsg('Live Voice cần cấu hình GEMINI_API_KEY ở backend.');
+        return;
+      }
+      const wsUrl =
+        cfg.ws_url.startsWith('ws://') || cfg.ws_url.startsWith('wss://')
+          ? cfg.ws_url
+          : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${cfg.ws_url}`;
+      const ws = new WebSocket(wsUrl);
+      ws.onopen = () => setLiveActive(true);
+      ws.onclose = () => {
+        setLiveActive(false);
+        liveWsRef.current = null;
+      };
+      ws.onerror = () => {
+        setLiveActive(false);
+        setToastMsg('Không thể kết nối Live Voice WebSocket.');
+      };
+      liveWsRef.current = ws;
+    } catch {
+      setToastMsg('Không thể lấy cấu hình Live Voice.');
+    }
+  };
 
   const sendMessage = async (overrideText?: string) => {
     const query = (overrideText ?? input).trim();
@@ -94,6 +147,7 @@ export default function App() {
           session_id: 'web-session',
           image_base64: imagePayload?.b64 ?? null,
           image_mime_type: imagePayload?.mime ?? 'image/png',
+          use_web_search: useWebSearch,
         }),
       });
 
@@ -220,16 +274,26 @@ export default function App() {
             </p>
           </div>
         </div>
-        {config && (
-          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-600">
-            <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
-              PDF: {config.pdf_docs.length}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
-              Tools: {config.tools.length}
-            </span>
-          </div>
-        )}
+        <div className="flex items-center gap-2 text-xs text-slate-600">
+          {config && (
+            <>
+              <span className="hidden sm:inline px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
+                PDF: {config.pdf_docs.length}
+              </span>
+              <span className="hidden sm:inline px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
+                Tools: {config.tools.length}
+              </span>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => void openTelemetry()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-medium cursor-pointer"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            Telemetry
+          </button>
+        </div>
       </header>
 
       {toastMsg && (
@@ -243,7 +307,6 @@ export default function App() {
 
       {/* Main Split Area */}
       <div className="flex-1 min-h-0 flex">
-        {/* Chat Column */}
         <main className={`flex-1 min-w-0 flex flex-col ${selectedSource ? 'lg:w-1/2' : 'w-full'}`}>
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
             {messages.length === 0 ? (
@@ -370,7 +433,7 @@ export default function App() {
                   </button>
                 </div>
               )}
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -382,6 +445,19 @@ export default function App() {
                     e.target.value = '';
                   }}
                 />
+                <button
+                  type="button"
+                  onClick={() => setUseWebSearch((v) => !v)}
+                  className={`px-2.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    useWebSearch
+                      ? 'bg-sky-50 border-sky-300 text-sky-700'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                  title="Bật/tắt tìm kiếm Web"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  Tìm Web
+                </button>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -402,6 +478,19 @@ export default function App() {
                 >
                   {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleLiveVoice()}
+                  className={`px-2.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    liveActive
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                  title="Gemini Live Voice"
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  {liveActive ? 'Đang Live' : 'Live Voice'}
+                </button>
                 <input
                   type="text"
                   value={input}
@@ -414,7 +503,7 @@ export default function App() {
                     }
                   }}
                   placeholder="Nhập câu hỏi, dán ảnh (Ctrl+V) hoặc bấm Micro..."
-                  className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  className="flex-1 min-w-[180px] px-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
                 <button
                   type="button"
@@ -467,6 +556,58 @@ export default function App() {
           </aside>
         )}
       </div>
+
+      {/* Telemetry Modal */}
+      {telemetryOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
+          onClick={() => setTelemetryOpen(false)}
+        >
+          <div
+            className="bg-white rounded-xl max-w-2xl w-full p-4 shadow-xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <h3 className="text-sm font-bold text-slate-900">Telemetry & Grounding Monitor</h3>
+              <button type="button" onClick={() => setTelemetryOpen(false)} className="cursor-pointer">
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+            {telemetry ? (
+              <>
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Tổng lượt hỏi</div>
+                    <div className="text-base font-bold text-slate-900">{telemetry.total_requests}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Latency TB</div>
+                    <div className="text-base font-bold text-slate-900">{telemetry.avg_latency_ms} ms</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] text-slate-500">Tỷ lệ Grounded</div>
+                    <div className="text-base font-bold text-teal-700">{telemetry.grounded_rate}%</div>
+                  </div>
+                </div>
+                <div className="max-h-60 overflow-y-auto space-y-1.5 text-xs">
+                  {telemetry.recent_logs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200"
+                    >
+                      <span className="font-semibold text-slate-800">{log.intent}</span>
+                      <span className="text-slate-500">{log.source_status}</span>
+                      <span className="text-slate-600">{log.latency_ms} ms</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-slate-500">Đang tải dữ liệu...</p>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

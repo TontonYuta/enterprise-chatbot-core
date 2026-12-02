@@ -12,6 +12,26 @@ export interface PluginConfigResponse {
   suggested_chips: string[];
   pdf_docs: string[];
   tools: string[];
+  features?: {
+    web_search: boolean;
+    live_voice: boolean;
+  };
+}
+
+export interface TelemetrySummary {
+  total_requests: number;
+  avg_latency_ms: number;
+  grounded_rate: number;
+  recent_logs: Array<{
+    id: number;
+    session_id: string;
+    intent: string;
+    source_status: string;
+    latency_ms: number;
+    tools_used: string[];
+    used_web: boolean;
+    used_vision: boolean;
+  }>;
 }
 
 export interface ActionCard {

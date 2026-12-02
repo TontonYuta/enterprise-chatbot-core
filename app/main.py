@@ -1,10 +1,11 @@
 from pathlib import Path
 from typing import List
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app.core.config import settings
+from app.core.live_voice import get_live_voice_config, proxy_live_voice_ws
 from app.core.orchestrator import ChatbotOrchestrator
 from app.core.schemas import ChatRequest, ChatResponse, KnowledgeItemInput
 
@@ -31,6 +32,24 @@ async def health():
 @app.get("/api/v1/config")
 async def get_plugin_config():
     return orchestrator.get_public_config()
+
+
+@app.get("/api/v1/telemetry")
+async def get_telemetry(limit: int = 20):
+    return orchestrator.telemetry.summary(limit=limit)
+
+
+@app.get("/api/v1/live/config")
+async def live_voice_config(request: Request):
+    return get_live_voice_config(
+        request_scheme=request.url.scheme,
+        request_host=request.headers.get("host", ""),
+    )
+
+
+@app.websocket("/api/v1/live/ws")
+async def live_voice_ws(websocket: WebSocket):
+    await proxy_live_voice_ws(websocket, system_prompt=orchestrator.plugin.system_prompt)
 
 
 @app.get("/api/v1/pdf/{filename}")

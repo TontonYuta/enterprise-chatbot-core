@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 from typing import AsyncGenerator, Dict, List, Optional
 
@@ -10,8 +11,10 @@ from app.core.pdf_ingestor import extract_pdf_chunks
 from app.core.rag_engine import HybridRagEngine
 from app.core.schemas import ChatRequest, ChatResponse, DomainPluginConfig, KnowledgeItemInput, RagChunk
 from app.core.semantic_router import route_semantic_tab
+from app.core.telemetry import TelemetryStore
 from app.core.tool_registry import ToolRegistry
 from app.core.vision_ocr import analyze_uploaded_image
+from app.core.web_search import search_web_chunks
 
 
 class ChatbotOrchestrator:
@@ -21,10 +24,12 @@ class ChatbotOrchestrator:
         self,
         plugin_path: Optional[Path] = None,
         rag_engine: Optional[HybridRagEngine] = None,
+        telemetry: Optional[TelemetryStore] = None,
     ) -> None:
         self.plugin_path = Path(plugin_path or settings.PLUGIN_CONFIG_PATH)
         self.plugin = self._load_plugin(self.plugin_path)
         self.rag = rag_engine or HybridRagEngine()
+        self.telemetry = telemetry or TelemetryStore(db_path=self.rag.db_path)
         self.tools = ToolRegistry()
         self.docs_dir = self.plugin_path.parent / self.plugin.docs_dir
         self._bootstrap_plugin()
@@ -57,6 +62,10 @@ class ChatbotOrchestrator:
             "tabs": [t.model_dump() for t in self.plugin.tabs],
             "pdf_docs": pdf_files,
             "tools": [t.name for t in self.tools.list_tools()],
+            "features": {
+                "web_search": bool(settings.SERPER_API_KEY),
+                "live_voice": key_pool.has_keys,
+            },
         }
 
     def _synthesize_grounded_reply(
@@ -78,7 +87,7 @@ class ChatbotOrchestrator:
             context_block = "\n\n".join(context_parts)
             prompt = (
                 f"{self.plugin.system_prompt}\n\n"
-                f"NGUON DU LIEU NOI BO:\n{context_block}\n\n"
+                f"NGUON DU LIEU:\n{context_block}\n\n"
                 f"CAU HOI: {query}\n\n"
                 "Chi tra loi dua tren nguon du lieu tren, kem trich dan [Ten tai lieu · tr.X]."
             )
@@ -106,10 +115,30 @@ class ChatbotOrchestrator:
             for ch in chunks:
                 cite = f"{ch.source_doc} · tr.{ch.page}" if ch.page else ch.source_doc
                 bullets.append(f"- {ch.content} *([{cite}])*" )
-            sections.append("Dựa trên tài liệu nội bộ đã xác thực:\n\n" + "\n".join(bullets))
+            sections.append("Dựa trên nguồn dữ liệu đã xác thực:\n\n" + "\n".join(bullets))
         return "\n\n".join(sections)
 
+    def _record_and_return(
+        self,
+        started_at: float,
+        req: ChatRequest,
+        resp: ChatResponse,
+    ) -> ChatResponse:
+        latency_ms = int((time.perf_counter() - started_at) * 1000)
+        self.telemetry.record(
+            session_id=req.session_id,
+            intent=resp.intent,
+            source_status=resp.source_status,
+            latency_ms=latency_ms,
+            tools_used=resp.tools_used,
+            used_web=req.use_web_search,
+            used_vision=bool(req.image_base64),
+        )
+        return resp
+
     async def handle_chat(self, req: ChatRequest) -> ChatResponse:
+        started_at = time.perf_counter()
+
         # 0. Vision OCR when image is attached
         if req.image_base64:
             vision_reply = analyze_uploaded_image(
@@ -118,40 +147,52 @@ class ChatbotOrchestrator:
                 mime_type=req.image_mime_type,
                 system_prompt=self.plugin.system_prompt,
             )
-            return ChatResponse(
-                intent="VISION_OCR",
-                reply_text=vision_reply,
-                answer_type="vision_analysis",
-                source_status="image_analyzed",
-                confidence=0.95,
-                session_id=req.session_id,
-                suggested_chips=self.plugin.suggested_chips[:3],
+            return self._record_and_return(
+                started_at,
+                req,
+                ChatResponse(
+                    intent="VISION_OCR",
+                    reply_text=vision_reply,
+                    answer_type="vision_analysis",
+                    source_status="image_analyzed",
+                    confidence=0.95,
+                    session_id=req.session_id,
+                    suggested_chips=self.plugin.suggested_chips[:3],
+                ),
             )
 
         # 1. Semantic Tab / Form Navigation
         nav_res = route_semantic_tab(req.query, self.plugin.tabs, session_id=req.session_id)
         if nav_res is not None:
-            return nav_res
+            return self._record_and_return(started_at, req, nav_res)
 
-        # 2. Plugin Tool Calling + Hybrid RAG Retrieval
+        # 2. Plugin Tool Calling + Hybrid RAG (+ optional Web Search)
         tool_results = self.tools.match_and_execute(req.query)
         tools_used = [str(tr["tool"]) for tr in tool_results if "output" in tr]
         chunks = self.rag.search(req.query, top_k=4)
         grounded, reason = validate_evidence_grounding(req.query, chunks)
 
-        if grounded or tools_used:
-            valid_chunks = chunks if grounded else []
-            reply = self._synthesize_grounded_reply(req.query, valid_chunks, tool_results=tool_results)
-            return ChatResponse(
-                intent="TOOL_AND_RAG" if tools_used else "KNOWLEDGE_QA",
-                reply_text=reply,
-                answer_type="rag_answer",
-                source_status="grounded",
-                confidence=0.95 if tools_used else min(1.0, max(0.5, valid_chunks[0].score + 0.35)),
-                session_id=req.session_id,
-                sources=valid_chunks,
-                tools_used=tools_used,
-                suggested_chips=self.plugin.suggested_chips[:3],
+        web_chunks: List[RagChunk] = []
+        if req.use_web_search:
+            web_chunks = await search_web_chunks(req.query, max_results=3)
+
+        combined_chunks = [*(chunks if grounded else []), *web_chunks]
+        if combined_chunks or tools_used:
+            reply = self._synthesize_grounded_reply(req.query, combined_chunks, tool_results=tool_results)
+            return self._record_and_return(
+                started_at,
+                req,
+                ChatResponse(
+                    intent="WEB_SEARCH_QA" if web_chunks and not grounded else ("TOOL_AND_RAG" if tools_used else "KNOWLEDGE_QA"),
+                    reply_text=reply,
+                    answer_type="rag_answer",
+                    source_status="grounded" if (grounded or web_chunks or tools_used) else reason,
+                    confidence=0.95 if tools_used else min(1.0, max(0.5, combined_chunks[0].score + 0.35)),
+                    session_id=req.session_id,
+                    sources=combined_chunks,
+                    tools_used=tools_used,
+                    suggested_chips=self.plugin.suggested_chips[:3],
+                ),
             )
 
         # 3. CRAG Fuzzy Typo Suggestion for short unknown entity terms
@@ -162,31 +203,40 @@ class ChatbotOrchestrator:
                     f"- **{ent.canonical_name}** ({ent.category}): {ent.summary}"
                     for ent, _ in candidates
                 ]
-                return ChatResponse(
-                    intent="TYPO_SUGGESTION",
-                    reply_text=(
-                        f"Không tìm thấy chính xác **\"{req.query.strip()}\"** trong danh mục. "
-                        f"Có phải bạn muốn tìm:\n\n" + "\n".join(lines)
+                return self._record_and_return(
+                    started_at,
+                    req,
+                    ChatResponse(
+                        intent="TYPO_SUGGESTION",
+                        reply_text=(
+                            f"Không tìm thấy chính xác **\"{req.query.strip()}\"** trong danh mục. "
+                            f"Có phải bạn muốn tìm:\n\n" + "\n".join(lines)
+                        ),
+                        answer_type="corrective_clarification",
+                        source_status="crag_fuzzy_candidates",
+                        confidence=candidates[0][1],
+                        session_id=req.session_id,
+                        suggested_chips=[ent.canonical_name for ent, _ in candidates],
                     ),
-                    answer_type="corrective_clarification",
-                    source_status="crag_fuzzy_candidates",
-                    confidence=candidates[0][1],
-                    session_id=req.session_id,
-                    suggested_chips=[ent.canonical_name for ent, _ in candidates],
                 )
 
         # 4. Safe Abstention when no grounded evidence exists
-        return ChatResponse(
-            intent="SAFE_ABSTENTION",
-            reply_text=self.plugin.abstention_message,
-            answer_type="safe_abstention",
-            source_status=reason,
-            confidence=1.0,
-            session_id=req.session_id,
-            suggested_chips=self.plugin.suggested_chips[:3],
+        return self._record_and_return(
+            started_at,
+            req,
+            ChatResponse(
+                intent="SAFE_ABSTENTION",
+                reply_text=self.plugin.abstention_message,
+                answer_type="safe_abstention",
+                source_status=reason,
+                confidence=1.0,
+                session_id=req.session_id,
+                suggested_chips=self.plugin.suggested_chips[:3],
+            ),
         )
 
     async def stream_chat(self, req: ChatRequest) -> AsyncGenerator[str, None]:
-        yield f"data: {json.dumps({'type': 'status', 'step': 'Đang kiểm chứng tài liệu & công cụ nội bộ...'}, ensure_ascii=False)}\n\n"
+        step_msg = "Đang tìm kiếm Web & kiểm chứng tài liệu..." if req.use_web_search else "Đang kiểm chứng tài liệu & công cụ nội bộ..."
+        yield f"data: {json.dumps({'type': 'status', 'step': step_msg}, ensure_ascii=False)}\n\n"
         result = await self.handle_chat(req)
         yield f"data: {json.dumps({'type': 'done', 'payload': result.model_dump()}, ensure_ascii=False)}\n\n"

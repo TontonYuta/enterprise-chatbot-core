@@ -29,6 +29,7 @@ class ChatRequest(BaseModel):
     history: str = ""
     image_base64: Optional[str] = None
     image_mime_type: str = "image/png"
+    use_web_search: bool = False
 
 
 class ChatResponse(BaseModel):

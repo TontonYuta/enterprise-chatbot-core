@@ -105,7 +105,17 @@ async def test_fastapi_endpoints_and_sse_stream():
 
         sse_res = await client.post(
             "/api/v1/chat/stream",
-            json={"query": "Mở tab nghỉ phép"},
+            json={"query": "Mở tab nghỉ phép", "use_web_search": False},
         )
         assert sse_res.status_code == 200
         assert "NAVIGATE_TAB" in sse_res.text
+
+        live_cfg = await client.get("/api/v1/live/config")
+        assert live_cfg.status_code == 200
+        assert "ws_url" in live_cfg.json()
+
+        tel = await client.get("/api/v1/telemetry")
+        assert tel.status_code == 200
+        assert tel.json()["total_requests"] >= 2
+        assert "avg_latency_ms" in tel.json()
+        assert "grounded_rate" in tel.json()
