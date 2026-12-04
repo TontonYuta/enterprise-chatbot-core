@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
@@ -30,8 +30,17 @@ async def health():
 
 
 @app.get("/api/v1/config")
-async def get_plugin_config():
-    return orchestrator.get_public_config()
+async def get_plugin_config(role: Optional[str] = None):
+    return orchestrator.get_public_config(role=role)
+
+
+@app.get("/api/v1/rbac/permissions")
+async def get_rbac_permissions(role: str = "staff"):
+    return orchestrator.rbac.describe_role(
+        role=role,
+        all_tabs=orchestrator.plugin.tabs,
+        all_tools=[t.name for t in orchestrator.tools.list_tools()],
+    )
 
 
 @app.get("/api/v1/telemetry")
@@ -49,7 +58,12 @@ async def live_voice_config(request: Request):
 
 @app.websocket("/api/v1/live/ws")
 async def live_voice_ws(websocket: WebSocket):
-    await proxy_live_voice_ws(websocket, system_prompt=orchestrator.plugin.system_prompt)
+    await proxy_live_voice_ws(
+        websocket,
+        system_prompt=orchestrator.plugin.system_prompt,
+        phonetic_aliases=orchestrator.plugin.phonetic_aliases,
+        entities=orchestrator.plugin.entities,
+    )
 
 
 @app.get("/api/v1/pdf/{filename}")

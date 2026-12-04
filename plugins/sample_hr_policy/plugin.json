@@ -48,6 +48,27 @@
       "summary": "Hạn mức phụ cấp lưu trú và di chuyển khi đi công tác theo quyết định."
     }
   ],
+  "phonetic_aliases": {
+    "phep nam": "Nghỉ phép năm",
+    "cong tac phi": "Công tác phí"
+  },
+  "rbac_policies": {
+    "admin": {
+      "allowed_tabs": ["*"],
+      "allowed_actions": ["*"],
+      "allowed_tools": ["*"]
+    },
+    "staff": {
+      "allowed_tabs": ["leave_form", "expense_claim"],
+      "allowed_actions": ["VIEW_POLICY", "SUBMIT_LEAVE", "SUBMIT_EXPENSE"],
+      "allowed_tools": ["*"]
+    },
+    "guest": {
+      "allowed_tabs": ["leave_form"],
+      "allowed_actions": ["VIEW_POLICY"],
+      "allowed_tools": []
+    }
+  },
   "suggested_chips": [
     "Nhân viên chính thức được nghỉ phép năm bao nhiêu ngày?",
     "Kiểm tra số ngày phép còn lại của mã NV001",

@@ -78,6 +78,12 @@ class BrandingConfig(BaseModel):
     welcome_title: str = "Xin chào! Tôi có thể hỗ trợ gì cho bạn?"
 
 
+class RolePolicyConfig(BaseModel):
+    allowed_tabs: List[str] = Field(default_factory=list)
+    allowed_actions: List[str] = Field(default_factory=list)
+    allowed_tools: List[str] = Field(default_factory=list)
+
+
 class DomainPluginConfig(BaseModel):
     plugin_name: str
     domain_description: str
@@ -92,4 +98,6 @@ class DomainPluginConfig(BaseModel):
     )
     tabs: List[TabRouteConfig] = Field(default_factory=list)
     entities: List[EntityEntry] = Field(default_factory=list)
+    phonetic_aliases: Dict[str, str] = Field(default_factory=dict)
+    rbac_policies: Dict[str, RolePolicyConfig] = Field(default_factory=dict)
     suggested_chips: List[str] = Field(default_factory=list)

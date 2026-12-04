@@ -119,3 +119,79 @@ async def test_fastapi_endpoints_and_sse_stream():
         assert tel.json()["total_requests"] >= 2
         assert "avg_latency_ms" in tel.json()
         assert "grounded_rate" in tel.json()
+
+        rbac_guest = await client.get("/api/v1/rbac/permissions", params={"role": "guest"})
+        assert rbac_guest.status_code == 200
+        assert rbac_guest.json()["allowed_tabs"] == ["leave_form"]
+        assert rbac_guest.json()["allowed_tools"] == []
+
+        guest_cfg = await client.get("/api/v1/config", params={"role": "guest"})
+        assert guest_cfg.status_code == 200
+        assert [t["tab_id"] for t in guest_cfg.json()["tabs"]] == ["leave_form"]
+
+
+def test_dynamic_lightrag_graph_retrieval(tmp_path):
+    from app.core.rag_engine import HybridRagEngine
+    from app.core.schemas import EntityEntry, KnowledgeItemInput
+
+    engine = HybridRagEngine(db_path=tmp_path / "graph_test.db")
+    entities = [
+        EntityEntry(
+            canonical_name="Nghỉ phép năm",
+            aliases=["annual leave", "phep nam"],
+            category="Nhân sự",
+            summary="Tối thiểu 12 ngày phép năm hưởng nguyên lương.",
+        )
+    ]
+    items = [
+        KnowledgeItemInput(
+            doc_id="hr_doc_1",
+            source_doc="Sổ tay nhân sự",
+            page=3,
+            content="Chế độ nghỉ phép năm áp dụng tối thiểu 12 ngày có hưởng lương cho nhân viên chính thức.",
+        )
+    ]
+    engine.ingest_items(items)
+    indexed = engine.index_graph(items, entities)
+    assert indexed >= 1
+    graph_hits = engine.graph_store.query_graph("annual leave là gì?", top_k=3)
+    assert len(graph_hits) >= 1
+    assert any("12 ngày" in h.content for h in graph_hits)
+
+
+def test_live_voice_transcript_merge_and_phonetic_normalization():
+    from app.core.live_voice import append_transcript_chunk, normalize_spoken_query
+    from app.core.schemas import EntityEntry
+
+    merged = append_transcript_chunk("Kiểm tra", "Kiểm tra phep nam")
+    assert merged == "Kiểm tra phep nam"
+    merged2 = append_transcript_chunk(merged, "của tôi")
+    assert merged2 == "Kiểm tra phep nam của tôi"
+
+    normalized = normalize_spoken_query(
+        "Tra cứu chế độ phep nam và axetamol",
+        phonetic_aliases={"phep nam": "Nghỉ phép năm"},
+        entities=[EntityEntry(canonical_name="Paracetamol", aliases=[], category="Thuốc", summary="Hạ sốt")],
+    )
+    assert "Nghỉ phép năm" in normalized
+    assert "Paracetamol" in normalized
+
+
+@pytest.mark.asyncio
+async def test_rbac_blocks_unauthorized_tab_and_tool_for_guest():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Guest is NOT allowed to navigate to expense_claim tab
+        res_tab = await client.post(
+            "/api/v1/chat",
+            json={"query": "Mở tab công tác phí", "user_role": "guest"},
+        )
+        assert res_tab.status_code == 200
+        assert res_tab.json()["intent"] != "NAVIGATE_TAB"
+
+        # Guest is NOT allowed to execute tools
+        res_tool = await client.post(
+            "/api/v1/chat",
+            json={"query": "Kiểm tra số ngày phép còn lại của mã NV001", "user_role": "guest"},
+        )
+        assert res_tool.status_code == 200
+        assert res_tool.json()["tools_used"] == []

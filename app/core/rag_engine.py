@@ -9,7 +9,8 @@ from typing import Iterable, List, Optional, Set, Tuple
 import numpy as np
 
 from app.core.config import settings
-from app.core.schemas import KnowledgeItemInput, RagChunk
+from app.core.lightrag_store import DynamicLightRagStore
+from app.core.schemas import EntityEntry, KnowledgeItemInput, RagChunk
 
 _STOPWORDS: Set[str] = {
     "la", "gi", "nhu", "the", "nao", "bao", "nhieu", "co", "duoc", "khong",
@@ -66,6 +67,7 @@ class HybridRagEngine:
     def __init__(self, db_path: Optional[Path] = None) -> None:
         self.db_path = Path(db_path or settings.KNOWLEDGE_DB_PATH)
         self._init_schema()
+        self.graph_store = DynamicLightRagStore(self.db_path)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))
@@ -104,6 +106,12 @@ class HybridRagEngine:
             conn.execute("DELETE FROM kb_chunks")
             conn.execute("DELETE FROM kb_chunks_fts")
             conn.commit()
+        self.graph_store.clear()
+
+    def index_graph(self, items: Iterable[KnowledgeItemInput], entities: Iterable[EntityEntry]) -> int:
+        entity_list = list(entities)
+        self.graph_store.upsert_plugin_entities(entity_list)
+        return self.graph_store.index_chunks(items, entity_list)
 
     def ingest_items(self, items: Iterable[KnowledgeItemInput]) -> int:
         count = 0
@@ -184,4 +192,11 @@ class HybridRagEngine:
             scored.append((combined, chunk))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [c for _, c in scored[:top_k]]
+        top_chunks = [c for _, c in scored[:top_k]]
+        if len(top_chunks) < top_k:
+            existing_text = {c.content.strip() for c in top_chunks}
+            for g_chunk in self.graph_store.query_graph(query, top_k=top_k - len(top_chunks)):
+                if g_chunk.content.strip() not in existing_text:
+                    top_chunks.append(g_chunk)
+                    existing_text.add(g_chunk.content.strip())
+        return top_chunks[:top_k]

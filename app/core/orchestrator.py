@@ -7,8 +7,10 @@ from app.core.config import settings
 from app.core.crag_matcher import find_crag_entity_candidates
 from app.core.evidence_validator import validate_evidence_grounding
 from app.core.key_pool import key_pool
+from app.core.live_voice import normalize_spoken_query
 from app.core.pdf_ingestor import extract_pdf_chunks
 from app.core.rag_engine import HybridRagEngine
+from app.core.rbac import RbacPolicyEngine
 from app.core.schemas import ChatRequest, ChatResponse, DomainPluginConfig, KnowledgeItemInput, RagChunk
 from app.core.semantic_router import route_semantic_tab
 from app.core.telemetry import TelemetryStore
@@ -31,6 +33,7 @@ class ChatbotOrchestrator:
         self.rag = rag_engine or HybridRagEngine()
         self.telemetry = telemetry or TelemetryStore(db_path=self.rag.db_path)
         self.tools = ToolRegistry()
+        self.rbac = RbacPolicyEngine(self.plugin.rbac_policies)
         self.docs_dir = self.plugin_path.parent / self.plugin.docs_dir
         self._bootstrap_plugin()
 
@@ -48,23 +51,30 @@ class ChatbotOrchestrator:
         items.extend(extract_pdf_chunks(self.docs_dir))
         if items:
             self.rag.ingest_items(items)
+            self.rag.index_graph(items, self.plugin.entities)
 
         tools_file = self.plugin_path.parent / self.plugin.tools_module
         self.tools.load_from_plugin(tools_file)
 
-    def get_public_config(self) -> Dict[str, object]:
+    def get_public_config(self, role: Optional[str] = None) -> Dict[str, object]:
         pdf_files = sorted(p.name for p in self.docs_dir.glob("*.pdf")) if self.docs_dir.exists() else []
+        visible_tabs = self.rbac.filter_tabs(role, self.plugin.tabs) if role else self.plugin.tabs
+        tool_names = [t.name for t in self.tools.list_tools()]
+        if role:
+            tool_names = [t for t in tool_names if self.rbac.can_use_tool(role, t)]
         return {
             "plugin_name": self.plugin.plugin_name,
             "domain_description": self.plugin.domain_description,
             "branding": self.plugin.branding.model_dump(),
             "suggested_chips": self.plugin.suggested_chips,
-            "tabs": [t.model_dump() for t in self.plugin.tabs],
+            "tabs": [t.model_dump() for t in visible_tabs],
             "pdf_docs": pdf_files,
-            "tools": [t.name for t in self.tools.list_tools()],
+            "tools": tool_names,
             "features": {
                 "web_search": bool(settings.SERPER_API_KEY),
                 "live_voice": key_pool.has_keys,
+                "lightrag_graph": True,
+                "rbac": bool(self.plugin.rbac_policies),
             },
         }
 
@@ -161,24 +171,35 @@ class ChatbotOrchestrator:
                 ),
             )
 
-        # 1. Semantic Tab / Form Navigation
-        nav_res = route_semantic_tab(req.query, self.plugin.tabs, session_id=req.session_id)
+        normalized_query = normalize_spoken_query(
+            req.query,
+            phonetic_aliases=self.plugin.phonetic_aliases,
+            entities=self.plugin.entities,
+        )
+
+        # 1. Semantic Tab / Form Navigation (RBAC-filtered)
+        allowed_tabs = self.rbac.filter_tabs(req.user_role, self.plugin.tabs)
+        nav_res = route_semantic_tab(normalized_query, allowed_tabs, session_id=req.session_id)
         if nav_res is not None:
             return self._record_and_return(started_at, req, nav_res)
 
-        # 2. Plugin Tool Calling + Hybrid RAG (+ optional Web Search)
-        tool_results = self.tools.match_and_execute(req.query)
+        # 2. Plugin Tool Calling (RBAC-gated) + Hybrid RAG (+ Dynamic LightRAG + optional Web Search)
+        raw_tool_results = self.tools.match_and_execute(normalized_query)
+        tool_results = [
+            tr for tr in raw_tool_results
+            if self.rbac.can_use_tool(req.user_role, str(tr.get("tool", "")))
+        ]
         tools_used = [str(tr["tool"]) for tr in tool_results if "output" in tr]
-        chunks = self.rag.search(req.query, top_k=4)
-        grounded, reason = validate_evidence_grounding(req.query, chunks)
+        chunks = self.rag.search(normalized_query, top_k=4)
+        grounded, reason = validate_evidence_grounding(normalized_query, chunks)
 
         web_chunks: List[RagChunk] = []
         if req.use_web_search:
-            web_chunks = await search_web_chunks(req.query, max_results=3)
+            web_chunks = await search_web_chunks(normalized_query, max_results=3)
 
         combined_chunks = [*(chunks if grounded else []), *web_chunks]
         if combined_chunks or tools_used:
-            reply = self._synthesize_grounded_reply(req.query, combined_chunks, tool_results=tool_results)
+            reply = self._synthesize_grounded_reply(normalized_query, combined_chunks, tool_results=tool_results)
             return self._record_and_return(
                 started_at,
                 req,
