@@ -195,3 +195,83 @@ async def test_rbac_blocks_unauthorized_tab_and_tool_for_guest():
         )
         assert res_tool.status_code == 200
         assert res_tool.json()["tools_used"] == []
+
+
+def test_plugin_scaffold_validate_discover_and_hot_reload(tmp_path):
+    from app.core.orchestrator import ChatbotOrchestrator
+    from app.core.plugin_manager import discover_plugins, scaffold_plugin, validate_plugin_config
+    from app.core.rag_engine import HybridRagEngine
+
+    cfg_path = scaffold_plugin(
+        tmp_path,
+        "vstep_tutor",
+        app_title="Trợ Lý Luyện Thi VSTEP",
+        domain_description="Ôn luyện 4 kỹ năng VSTEP B1-B2-C1",
+    )
+    report = validate_plugin_config(cfg_path)
+    assert report["valid"] is True
+    assert report["plugin_name"] == "Trợ Lý Luyện Thi VSTEP"
+
+    found = discover_plugins(tmp_path)
+    assert len(found) == 1
+    assert found[0]["plugin_id"] == "vstep_tutor"
+
+    orch = ChatbotOrchestrator(
+        plugin_path=cfg_path,
+        rag_engine=HybridRagEngine(db_path=tmp_path / "kb.db"),
+    )
+    assert orch.plugin.plugin_name == "Trợ Lý Luyện Thi VSTEP"
+    assert "check_system_status" in [t.name for t in orch.tools.list_tools()]
+
+    reloaded = orch.reload_plugin(cfg_path)
+    assert reloaded["plugin_name"] == "Trợ Lý Luyện Thi VSTEP"
+
+
+@pytest.mark.asyncio
+async def test_core_auth_middleware_enforces_token_and_prevents_role_spoofing():
+    from fastapi import FastAPI, Request
+    from app.core.auth import CoreAuthMiddleware, issue_access_token, verify_access_token
+
+    secret = "super-secret-production-key-2026"
+    guest_tok = issue_access_token("guest_user", "guest", secret, ttl_seconds=120)
+    admin_tok = issue_access_token("admin_user", "admin", secret, ttl_seconds=120)
+    assert verify_access_token(guest_tok, secret).role == "guest"
+    assert verify_access_token("bad.token", secret) is None
+
+    secured = FastAPI()
+    secured.add_middleware(CoreAuthMiddleware, enabled=True, secret_key=secret)
+
+    @secured.post("/api/v1/chat")
+    async def secured_chat(request: Request):
+        return {"role": request.state.auth_user.role, "user": request.state.auth_user.username}
+
+    @secured.post("/api/v1/knowledge/ingest")
+    async def secured_ingest():
+        return {"ok": True}
+
+    async with AsyncClient(transport=ASGITransport(app=secured), base_url="http://test") as client:
+        # Missing token -> 401
+        r_unauth = await client.post("/api/v1/chat")
+        assert r_unauth.status_code == 401
+
+        # Guest token -> cannot call admin ingest (403)
+        r_forbid = await client.post(
+            "/api/v1/knowledge/ingest",
+            headers={"Authorization": f"Bearer {guest_tok}"},
+        )
+        assert r_forbid.status_code == 403
+
+        # Guest token on /chat -> server enforces verified role 'guest'
+        r_guest = await client.post(
+            "/api/v1/chat",
+            headers={"Authorization": f"Bearer {guest_tok}"},
+        )
+        assert r_guest.status_code == 200
+        assert r_guest.json()["role"] == "guest"
+
+        # Admin token -> allowed on /knowledge/ingest (200)
+        r_admin = await client.post(
+            "/api/v1/knowledge/ingest",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert r_admin.status_code == 200

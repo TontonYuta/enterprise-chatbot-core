@@ -1,3 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enterprise-chatbot-core"
+version = "1.1.0"
+description = "Reusable plugin-driven Enterprise AI Chatbot Core with Hybrid RAG, Dynamic LightRAG, Declarative RBAC, and Live Voice."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.7.0",
+    "python-dotenv>=1.0.1",
+    "numpy>=1.26.0",
+    "httpx>=0.27.0",
+    "websockets>=13.0",
+]
+
+[project.scripts]
+chatbot-core = "app.core.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"

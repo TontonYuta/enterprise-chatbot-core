@@ -56,6 +56,18 @@ class ChatbotOrchestrator:
         tools_file = self.plugin_path.parent / self.plugin.tools_module
         self.tools.load_from_plugin(tools_file)
 
+    def reload_plugin(self, plugin_path: Optional[Path] = None) -> Dict[str, object]:
+        """Hot-reload or switch active domain plugin cleanly without restarting core."""
+        target = Path(plugin_path or self.plugin_path)
+        self.plugin_path = target
+        self.plugin = self._load_plugin(target)
+        self.docs_dir = target.parent / self.plugin.docs_dir
+        self.rag.clear()
+        self.tools = ToolRegistry()
+        self.rbac = RbacPolicyEngine(self.plugin.rbac_policies)
+        self._bootstrap_plugin()
+        return self.get_public_config()
+
     def get_public_config(self, role: Optional[str] = None) -> Dict[str, object]:
         pdf_files = sorted(p.name for p in self.docs_dir.glob("*.pdf")) if self.docs_dir.exists() else []
         visible_tabs = self.rbac.filter_tabs(role, self.plugin.tabs) if role else self.plugin.tabs
